@@ -1,5 +1,6 @@
 """Self-evaluation P(True) for RAG, adapted from Kadavath et al. (2022)"""
 
+import copy
 import torch
 import json
 import re
@@ -23,6 +24,7 @@ _QUESTION_BLOCK = (
 
 _fewshot_cache: list | None = None
 _option_ids_cache: dict = {}
+_prefix_kv_cache: dict = {} # KV cache of the fixed prefix (instruction + fewshot examples)
 
 def load_fewshot(path: Path = SELF_EVAL_FEWSHOT_PATH) -> list[dict]:
     """Loads fewshot examples
@@ -92,13 +94,8 @@ def build_self_eval_prompt(query: str, context:str, answer:str, render_context) 
     Returns:
         str: The self-evaluation prompt
     """
-    shots = []
-    for ex in load_fewshot():
-        item = _format_item(render_context(ex["chunks"]), ex["question"], ex["answer"])
-        shots.append(f"{item}{ANSWER_PREFIX}{ex["label"]})")
-    final_item = _format_item(context, query, answer)
-    sep = "\n\n---\n\n"
-    return _INSTRUCTION + sep + sep.join(shots) + sep + final_item
+    prefix, final_item = split_item(context, query, answer, render_context)
+    return prefix + final_item
 
 def _get_option_ids(tokenizer) -> tuple[int, int]:
     """Returns the token ids for options A and B
@@ -126,6 +123,27 @@ def _get_option_ids(tokenizer) -> tuple[int, int]:
     _option_ids_cache[key] = (ids[0], ids[1])
     return _option_ids_cache[key]
 
+
+def split_item(context, query, answer, render_context) -> tuple[str, str]:
+    """Splits the self-evaluation prompt into prefix and final item
+    
+    Args:
+        context (str): The retrieved text context
+        query (str): The input user query
+        answer (str): The generated answer
+        render_context (_type_): Function to render the context
+    Returns:
+        tuple[str, str]: The prefix and final item for the self-evaluation prompt
+    """
+    shots = []
+    for ex in load_fewshot():
+        item = _format_item(render_context(ex["chunks"]), ex["question"], ex["answer"])
+        shots.append(f"{item}{ANSWER_PREFIX}{ex['label']})")
+    sep = "\n\n---\n\n"
+    prefix = _INSTRUCTION + sep + sep.join(shots) + sep
+    final_item = _format_item(context, query, answer)
+    return prefix, final_item
+
 def compute_p_true(query: str, context: str, answer: str, model, processor, render_context) -> dict:
     """Calculate P(True) for a generated answer
 
@@ -144,8 +162,9 @@ def compute_p_true(query: str, context: str, answer: str, model, processor, rend
     """
     tokenizer = getattr(processor, "tokenizer", processor)
     body = strip_references(answer)
-    eval_prompt = build_self_eval_prompt(query, context, body, render_context)
-    
+    prefix, final_item = split_item(context, query, body, render_context)
+    eval_prompt = prefix + final_item
+        
     if hasattr(processor, "apply_chat_template"):
         messages = [{"role": "user", "content": eval_prompt}]
         prompt_text = processor.apply_chat_template(messages, tokenize = False, add_generation_prompt = True)
@@ -153,15 +172,43 @@ def compute_p_true(query: str, context: str, answer: str, model, processor, rend
         prompt_text = eval_prompt + "\n\n"
     prompt_text += ANSWER_PREFIX
     
-    inputs = processor(text=prompt_text, add_special_tokens = False, return_tensors="pt").to(model.device)
+    # Split the prompt into prefix and final item for KV caching
+    cut = prompt_text.index(prefix) + len(prefix)
+    prefix_text, suffix_text = prompt_text[:cut], prompt_text[cut:]
+    
+    cache_key = (hash(prefix_text), id(model))
+    if cache_key not in _prefix_kv_cache:
+        pre = processor(text = prefix_text, add_special_tokens = False, return_tensors = "pt").to(model.device)
+        with torch.no_grad():
+            pre_out = model(**pre, use_cache = True, logits_to_keep = 1)
+        _prefix_kv_cache[cache_key] = (pre["input_ids"].shape[1], pre_out.past_key_values)
+        del pre, pre_out
+    prefix_len, prefix_kv = _prefix_kv_cache[cache_key]
+    
+    inputs = processor(text = suffix_text, add_special_tokens = False, return_tensors = "pt").to(model.device)
+    
+    # The forward pass mutates the KV cache, so we need to copy it to avoid side effects
+    past_key_values = copy.deepcopy(prefix_kv)
+    attention_mask = torch.ones(1, prefix_len + inputs["input_ids"].shape[1], dtype = torch.long, device = model.device)
     
     with torch.no_grad():
         try:
-            out = model(**inputs, logits_to_keep = 1)
+            out = model(
+                input_ids = inputs["input_ids"],
+                attention_mask = attention_mask,
+                past_key_values = past_key_values,
+                use_cache = True,
+                logits_to_keep = 1
+            )
         except TypeError:
-            out = model(**inputs)
-        logits = out.logits[0,-1].float()
-    
+            out = model(
+                input_ids = inputs["input_ids"],
+                attention_mask = attention_mask,
+                past_key_values = past_key_values,
+                use_cache = True,
+            )
+        logits = out.logits[0, -1].float()
+        
     id_a, id_b = _get_option_ids(tokenizer)
     log_probs = torch.log_softmax(logits, dim = -1)
     lp_a, lp_b = log_probs[id_a], log_probs[id_b]
@@ -169,7 +216,7 @@ def compute_p_true(query: str, context: str, answer: str, model, processor, rend
     p_true = torch.sigmoid(lp_a-lp_b).item()
     mass_ab = (lp_a.exp() + lp_b.exp()).item()
     
-    del out, logits, log_probs
+    del out, logits, log_probs, past_key_values
     return {"p_true":p_true, "mass_ab":mass_ab}
 
 if __name__=="__main__":
