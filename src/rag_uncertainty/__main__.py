@@ -150,7 +150,7 @@ def batch_pipeline(args, chunks, vector_index):
         debug_print("All queries were already processed")
         return
     
-    retrieval_cache = run_retrieval_phase(chunks, vector_index, retrieval_cache_path, queries_pending, total_pending)
+    retrieval_cache = run_retrieval_phase(chunks, vector_index, retrieval_cache_path, queries_pending)
     
     run_generation_phase(args, results_export, queries_pending, retrieval_cache)
     
@@ -200,7 +200,12 @@ def run_generation_phase(args, results_export, queries_pending, retrieval_cache)
             "empty_answer": generated_results["empty_answer"],
             "raw_response": generated_results["raw_answer"],
             "generated_response": generated_results["answer"],
+            "truncated": generated_results["truncated"],
             "references": generated_results["references"],
+            "model_load_time_sec": round(generated_results["load_time"], 2),
+            "generation_time_sec": round(generated_results["generation_time"], 2),
+            "self_eval_time_sec": round(generated_results["eval_time"], 2),
+            "uncertainty_time_sec": round(generated_results["uncertainty_time"], 2),
             "reliability_signals": reliability_signals
         })
         
@@ -306,11 +311,8 @@ def build_reliability_signals(generated_results: dict, retrieval_assessment: dic
             "p_true_score": round(p, 4) if p is not None else None,
             "mass_ab": round(generated_results["mass_ab"], 4) if generated_results["mass_ab"] is not None else None,
             "model_abstained": generated_results["model_abstained"],
-            "self_eval_abstained": generated_results["self_eval_abstained"],
+            #"self_eval_abstained": generated_results["self_eval_abstained"],
             "decision": "abstain" if "[ABSTENCION]" in generated_results["answer"] else "answer" ,      # 'answer', 'abstain', or 'escalate'
-            "model_load_time_sec": round(generated_results["load_time"], 2),
-            "generation_time_sec": round(generated_results["generation_time"], 2),
-            "self_eval_time_sec": round(generated_results["eval_time"], 2)
         }
     return reliability_signals
 
