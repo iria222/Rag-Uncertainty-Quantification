@@ -1,5 +1,5 @@
 from rag_uncertainty.core.citations import format_context_label
-from rag_uncertainty.config import GEN_MODEL_NAME, QUANTIZATION, APPLY_SELF_EVALUATION, SELF_EVAL_THRESHOLD
+from rag_uncertainty.config import GEN_MODEL_NAME, QUANTIZATION, APPLY_SELF_EVALUATION, SELF_EVAL_THRESHOLD, DEVICE, OFFLOAD_PER_LAYER
 from transformers import AutoProcessor, AutoModelForMultimodalLM, BitsAndBytesConfig
 from rag_uncertainty.utils.utils import free_model, debug_print, validate_quantization
 from rag_uncertainty.evaluation.self_evaluation import compute_p_true
@@ -57,6 +57,30 @@ def build_context_for_prompt(reranked_chunks: list[dict]) -> str:
     return "\n\n".join(context_blocks)
 
 
+def move_inputs_to_cpu(module, args, kwargs):
+    """Moves all input tensors to CPU before the forward pass.
+    
+    Args:
+        module: The model module.
+        args: Positional arguments for the forward pass.
+        kwargs: Keyword arguments for the forward pass.
+    """
+    args = tuple(a.to("cpu") if torch.is_tensor(a) else a for a in args)
+    kwargs = {k: (v.to("cpu") if torch.is_tensor(v) else v) for k, v in kwargs.items()}
+    return args, kwargs
+
+def move_output_to_gpu(module, args, output):
+    """Moves the output tensor to GPU after the forward pass.
+
+    Args:
+        module: The model module.
+        output: The output tensor from the forward pass.
+
+    Returns:
+        The output tensor on GPU.
+    """
+    return output.to("cuda:0")
+
 def load_generation_model(quantization: str = QUANTIZATION):
     """Load the multimodal generation model with an adaptive quantization strategy.
 
@@ -66,15 +90,22 @@ def load_generation_model(quantization: str = QUANTIZATION):
     """
     validate_quantization(quantization)
          
-    has_cuda = torch.cuda.is_available()
+    has_cuda = DEVICE == "cuda"
     debug_print(f"CUDA available: {has_cuda}")
 
     model_kwargs = {}
 
     if has_cuda:
         debug_print(f"Loading model on GPU with quantization: {quantization}")
-        model_kwargs["device_map"] = {"":0}
         model_kwargs["dtype"] = torch.float16
+        
+        # Full precision may not fit in VRAM together with the pre-layer embeddings
+        # It's loaded on CPU first and moved to GPU
+        if quantization is None and OFFLOAD_PER_LAYER:
+            model_kwargs["device_map"] = "cpu"
+        else:
+            model_kwargs["device_map"] = {"":0}
+            
         if quantization == "4bit":
             model_kwargs["quantization_config"] = BitsAndBytesConfig(
                 load_in_4bit=True,
@@ -95,6 +126,28 @@ def load_generation_model(quantization: str = QUANTIZATION):
 
     processor = AutoProcessor.from_pretrained(GEN_MODEL_NAME)
     model = AutoModelForMultimodalLM.from_pretrained(GEN_MODEL_NAME, **model_kwargs)
+    
+    if has_cuda and OFFLOAD_PER_LAYER:
+        language_model = model.model.language_model
+        emb = language_model.embed_tokens_per_layer
+        
+        if quantization is None:
+            # Move everything to GPU except the per-layer embeddings
+            language_model.embed_tokens_per_layer = torch.nn.Identity()
+            model.to("cuda:0")
+            language_model.embed_tokens_per_layer = emb
+        else:
+            emb.to("cpu")
+           
+        emb.register_forward_pre_hook(move_inputs_to_cpu, with_kwargs=True)
+        emb.register_forward_hook(move_output_to_gpu)
+        torch.cuda.empty_cache()
+        debug_print(f"Moved embedding layer to CPU and registered hooks for memory optimization. alloc={torch.cuda.memory_allocated()/2**20:.0f} MiB")
+    
+    if has_cuda:
+        torch.cuda.reset_peak_memory_stats()
+        debug_print(f"footprint={model.get_memory_footprint()/2**20:.0f} MiB, "
+                    f"alloc={torch.cuda.memory_allocated()/2**20:.0f} MiB")
 
     return model, processor
 
@@ -214,15 +267,17 @@ def generate_answer(query: str, reranked_chunks: list[dict]) -> dict:
         "answer": _ABSTENTION_MESSAGE,
         "raw_answer": None,
         "references": None,
+        "truncated": False,
         "load_time": 0.0,
         "generation_time": 0.0,
         "eval_time": 0.0,
+        "uncertainty_time": 0.0,
         "p_true": None,
         "mass_ab": None,
         "model_abstained": False,
         "empty_answer": False,
         "self_eval_abstained": False,
-        "uncertainty_metrics": None
+        "uncertainty_metrics": None,
     }
     
     if not reranked_chunks:
@@ -253,10 +308,9 @@ def generate_answer(query: str, reranked_chunks: list[dict]) -> dict:
     with torch.no_grad():
         outputs = model.generate(
             **inputs,
-            max_new_tokens = 512,
+            max_new_tokens = 256,
             do_sample = False,
             return_dict_in_generate = True,
-            output_scores = True,
             output_logits = True
         )
         
@@ -269,14 +323,24 @@ def generate_answer(query: str, reranked_chunks: list[dict]) -> dict:
     input_len = inputs["input_ids"].shape[1]
     generated_tokens = outputs.sequences[0][input_len:]
     
+    eos_ids = model.generation_config.eos_token_id
+    if not isinstance(eos_ids, (list, tuple)):  
+        eos_ids = [eos_ids]
+    truncated = (len(generated_tokens) >= 256) and (generated_tokens[-1].item() not in eos_ids)
+    result["truncated"] = truncated
+    
     # Original model output (without references section)
     raw_answer = processor.decode(generated_tokens, skip_special_tokens=True).strip()
     result["raw_answer"] = raw_answer
     
+    uncertainty_start = time.perf_counter()
     uncertainty_metrics = compute_uncertainty_metrics(outputs)
     result["uncertainty_metrics"] = uncertainty_metrics
+    result["uncertainty_time"] = time.perf_counter() - uncertainty_start
+    debug_print(f"Uncertainty metrics computed in {result['uncertainty_time']:.2f} seconds.")
     
     del outputs
+    torch.cuda.empty_cache()
     
     explicit_abstention = is_abstention(raw_answer)
     
@@ -300,15 +364,16 @@ def generate_answer(query: str, reranked_chunks: list[dict]) -> dict:
         result["eval_time"] = time.perf_counter() - eval_start
         result["p_true"] = ev["p_true"]
         result["mass_ab"] = ev["mass_ab"]
-        
-        debug_print(f"[Self-Evaluation] P(True) = {ev["p_true"]:.4f} (masa en A/B: {ev["mass_ab"]:.3f})")
+        debug_print(f"Self-evaluation completed in {result['eval_time']:.2f} seconds.")
         
         if SELF_EVAL_THRESHOLD is not None and ev["p_true"] < SELF_EVAL_THRESHOLD:
             result["answer"] = _ABSTENTION_MESSAGE
             result["references"] = None
             result["self_eval_abstained"] = True
             
-            
+    debug_print(f"alloc={torch.cuda.memory_allocated()/2**20:.0f} MiB, "
+      f"reserved={torch.cuda.memory_reserved()/2**20:.0f} MiB, "
+      f"max={torch.cuda.max_memory_allocated()/2**20:.0f} MiB")
     return result
 
 

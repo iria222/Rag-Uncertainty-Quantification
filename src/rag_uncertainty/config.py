@@ -10,7 +10,8 @@ APPLY_SELF_EVALUATION = True
 SELF_EVAL_THRESHOLD = None
 
 
-LOAD_ON_DEMAND = True # It is highly recommended to keep this option as True if your vram is limited (8gb or less)
+OFFLOAD_PER_LAYER = True  # If True, offload each layer to CPU after its forward pass. Recommended for large models that don't fit in GPU memory.
+LOAD_ON_DEMAND = True # It is highly recommended to keep this option as True if your vram is limited
 
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 
@@ -50,7 +51,7 @@ ALLOWED_QUANTIZATIONS = {"4bit", "8bit", None}
 # Quantization for generation model
 # Available options: 4bit and 8bit
 # Set QUANTIZATION = None if you don't want to use a quantized version of the model 
-QUANTIZATION = "8bit"
+QUANTIZATION = None
 
 MAX_WORKERS = 4
 WORKERS = min(MAX_WORKERS, os.cpu_count() or 1)
