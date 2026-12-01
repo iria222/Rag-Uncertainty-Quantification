@@ -1,7 +1,7 @@
 from rag_uncertainty.core.citations import format_context_label
 from rag_uncertainty.config import GEN_MODEL_NAME, QUANTIZATION, APPLY_SELF_EVALUATION, SELF_EVAL_THRESHOLD, DEVICE, OFFLOAD_PER_LAYER
 from transformers import AutoProcessor, AutoModelForMultimodalLM, BitsAndBytesConfig
-from rag_uncertainty.utils.utils import free_model, debug_print, validate_quantization
+from rag_uncertainty.utils.utils import free_model, debug_print, validate_quantization, move_inputs_to_cpu, move_output_to_gpu
 from rag_uncertainty.evaluation.self_evaluation import compute_p_true
 from rag_uncertainty.evaluation.uncertainty_metrics import compute_uncertainty_metrics
 import torch
@@ -56,30 +56,6 @@ def build_context_for_prompt(reranked_chunks: list[dict]) -> str:
         
     return "\n\n".join(context_blocks)
 
-
-def move_inputs_to_cpu(module, args, kwargs):
-    """Moves all input tensors to CPU before the forward pass.
-    
-    Args:
-        module: The model module.
-        args: Positional arguments for the forward pass.
-        kwargs: Keyword arguments for the forward pass.
-    """
-    args = tuple(a.to("cpu") if torch.is_tensor(a) else a for a in args)
-    kwargs = {k: (v.to("cpu") if torch.is_tensor(v) else v) for k, v in kwargs.items()}
-    return args, kwargs
-
-def move_output_to_gpu(module, args, output):
-    """Moves the output tensor to GPU after the forward pass.
-
-    Args:
-        module: The model module.
-        output: The output tensor from the forward pass.
-
-    Returns:
-        The output tensor on GPU.
-    """
-    return output.to("cuda:0")
 
 def load_generation_model(quantization: str = QUANTIZATION):
     """Load the multimodal generation model with an adaptive quantization strategy.
