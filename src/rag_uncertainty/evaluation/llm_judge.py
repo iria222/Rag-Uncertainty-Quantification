@@ -1,14 +1,17 @@
 """Judge a dataset of RAG responses using a large language model (LLM) as an automated evaluator.
 The LLM judge evaluates each record along three dimensions: correctness, faithfulness, and context sufficiency."""
 
+import traceback
 import json
 import re
+import hashlib
 from pathlib import Path
+import time
 
 import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
-from rag_uncertainty.config import JUDGE_MAX_TOKENS, JUDGE_MODEL_NAME, JUDGE_QUANTIZATION, DEVICE
-from rag_uncertainty.utils.utils import free_model, validate_quantization
+from rag_uncertainty.config import JUDGE_MAX_TOKENS, JUDGE_MODEL_NAME, JUDGE_QUANTIZATION, DEVICE, OFFLOAD_PER_LAYER
+from rag_uncertainty.utils.utils import debug_print, free_model, validate_quantization, move_output_to_gpu, move_inputs_to_cpu, move_inputs_to_gpu
 from rag_uncertainty.utils.checkpoint import load_checkpoint, save_checkpoint, get_processed_ids
 
 CORRECTNESS_LABELS = {
@@ -537,7 +540,8 @@ class LLMJudge:
         max_chunks: int | None = None,
         max_chunks_chars: int | None = None,
         max_input_tokens: int | None = None,
-        context_label_from_elements: bool = False):
+        context_label_from_elements: bool = False,
+        cache_path: str | Path | None = None):
         
         validate_quantization(quantization)
             
@@ -548,9 +552,25 @@ class LLMJudge:
         self.max_chunks_chars = max_chunks_chars
         self.max_input_tokens = max_input_tokens
         self.context_label_from_elements = context_label_from_elements
+        self.cache_path = Path(cache_path) if cache_path else None
+        self.judge_cache = {}
+        
+        if self.cache_path and self.cache_path.exists():
+            with open(self.cache_path, "r", encoding="utf-8") as f:
+                self.judge_cache = json.load(f)
+        
         
         self.tokenizer = None
         self.model = None
+        
+    def _cache_key(self, messages:list[dict]) -> str:
+        payload = json.dumps([self.model_name, self.quantization, self.max_tokens, messages], ensure_ascii= False)
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+    
+    def _save_cache(self):
+        if self.cache_path:
+            with open(self.cache_path, "w", encoding="utf-8") as f:
+                json.dump(self.judge_cache, f, ensure_ascii=False)
         
     def _load_model(self):
         if self.model is not None:
@@ -586,9 +606,18 @@ class LLMJudge:
         
         self.model.eval()
         
+        
+        if DEVICE == "cuda" and not self.model.config.tie_word_embeddings and OFFLOAD_PER_LAYER:
+            emb = self.model.get_input_embeddings()
+            emb.to("cpu")
+            emb.register_forward_pre_hook(move_inputs_to_cpu, with_kwargs=True)
+            emb.register_forward_hook(move_output_to_gpu)
+            self.model.model.register_forward_pre_hook(move_inputs_to_gpu, with_kwargs=True)
+            torch.cuda.empty_cache()
+            
         print("\nJudge model loaded successfully")
         
-    def _generate(self, messages: list[dict]) -> tuple[str, int, bool]:
+    def _generate(self, messages: list[dict]) -> tuple[str, int, bool, float]:
         self._load_model()
         
         # Disable thinking mode to obtain a direct JSON response
@@ -599,11 +628,13 @@ class LLMJudge:
             enable_thinking = False,
         )
         
+        device = torch.device("cuda:0") if DEVICE == "cuda" else self.model.device
+        
         inputs = self.tokenizer(
             formatted_prompt,
             return_tensors = "pt",
             add_special_tokens = False,
-        ).to(self.model.device)
+        ).to(device)
         
         n_input_tokens = inputs["input_ids"].shape[1]
         
@@ -616,6 +647,9 @@ class LLMJudge:
             else self.tokenizer.eos_token_id
         )
         
+        debug_print(f"[judge] inputs on {inputs['input_ids'].device}, model.device={self.model.device}, "
+            f"lm_head on {self.model.lm_head.weight.device}")
+        start = time.perf_counter()
         with torch.inference_mode():
             outputs = self.model.generate(
                 **inputs,
@@ -624,7 +658,16 @@ class LLMJudge:
                 pad_token_id = pad_token_id,
             )                
             
-        generated_tokens = outputs[0, n_input_tokens:]
+        generated_tokens = outputs[0, n_input_tokens:].clone()
+        del outputs, inputs
+        torch.cuda.empty_cache()
+        n_new = generated_tokens.shape[0]
+        generation_time = time.perf_counter() - start
+        debug_print(f"[judge] input={n_input_tokens} tokens, output={n_new} tokens, {generation_time: .1f} s,\n"
+                    f"alloc = {torch.cuda.memory_allocated()/2**20:.0f} MiB,\n"
+                    f"max = {torch.cuda.max_memory_allocated()/2**20:.0f} MiB),\n"
+                    f"reserved = {torch.cuda.memory_reserved()/2**20:.0f} MiB"
+        )
         
         eos = self.model.generation_config.eos_token_id
         eos_ids = set(eos if isinstance(eos, (list, tuple)) else ([eos] if eos is not None else []))
@@ -641,11 +684,17 @@ class LLMJudge:
             skip_special_tokens = True,
         )
         
-        return response.strip(), n_input_tokens, truncated
+        return response.strip(), n_input_tokens, truncated, generation_time
     
-    def _judge_dimension(self, dimension: str, record: dict, fewshot_examples) -> tuple[dict, int]:
+    def _judge_dimension(self, dimension: str, record: dict, fewshot_examples) -> tuple[dict, int, float]:
         messages = build_messages(dimension, record, fewshot_examples, max_chunks=self.max_chunks, max_chars=self.max_chunks_chars)
-        content, n_input_tokens, truncated = self._generate(messages)
+        key = self._cache_key(messages)
+        gen_time= 0.0
+        if key in self.judge_cache:
+            cached = self.judge_cache[key]
+            return cached["parsed"], cached["n_input_tokens"], gen_time
+        
+        content, n_input_tokens, truncated, gen_time = self._generate(messages)
         
         if truncated:
             raise ValueError(f"'{dimension}' judge output was truncated at {self.max_tokens} new tokens; "
@@ -653,7 +702,9 @@ class LLMJudge:
         if not content:
             raise ValueError(f"'{dimension}' judge returned an empty response")
         
-        return parse_dimension_response(dimension, content), n_input_tokens
+        parsed = parse_dimension_response(dimension, content)
+        self.judge_cache[key] = {"parsed": parsed, "n_input_tokens": n_input_tokens}
+        return parsed, n_input_tokens, gen_time
     
     def evaluate(self, record:dict, fewshot_examples: list[dict] | None = None) -> dict:
         """ Evaluate a single record using the LLM judge across all dimensions.
@@ -669,11 +720,12 @@ class LLMJudge:
         abstained = detect_abstention(record)
         dimensions = ("context_sufficiency",) if abstained else tuple(DIMENSIONS)
         
-        judged, total_input_tokens = {}, 0
+        judged, total_input_tokens, total_time = {}, 0, 0
         for dimension in dimensions:
-            parsed, n_input_tokens = self._judge_dimension(dimension, record, fewshot_examples)
+            parsed, n_input_tokens, gen_time = self._judge_dimension(dimension, record, fewshot_examples)
             judged[dimension] = parsed
             total_input_tokens += n_input_tokens
+            total_time += gen_time
             
         details = {d: {k: v for k, v in p.items() if k != "label"} for d, p in judged.items()}
         
@@ -704,6 +756,7 @@ class LLMJudge:
             "model": self.model_name,
             "input_tokens": total_input_tokens,
             "judge_calls": len(dimensions),
+            "evaluation_time": total_time,
         }
     
     def evaluate_dataset(self, records: list[dict], fewshot_examples:list[dict] | None = None, output_path = None, save_every = 5) -> list[dict]:
@@ -759,13 +812,14 @@ class LLMJudge:
                 torch.cuda.empty_cache()
                 record_copy["llm_judge"] = {"error": f"CUDA OOM: {e}", "model": self.model_name}
             except Exception as e:
-                record_copy["llm_judge"] = {"error": str(e),"model": self.model_name}
+                record_copy["llm_judge"] = {"error": str(e), "traceback": traceback.format_exc(),"model": self.model_name}
                 
             results.append(record_copy)
             processed_since_save += 1
             
             if output_path and processed_since_save >= save_every:
                 save_checkpoint(output_path, results)
+                self._save_cache()
                 processed_since_save = 0
             
             print(f"\nEvaluated {i}/{len(records)}")
@@ -776,6 +830,7 @@ class LLMJudge:
         
         if output_path:
             save_checkpoint(output_path, results)
+        self._save_cache()
         return results
         
     def unload_model(self):
