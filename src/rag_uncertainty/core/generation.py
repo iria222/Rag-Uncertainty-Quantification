@@ -1,4 +1,4 @@
-from rag_uncertainty.core.citations import format_context_label
+from rag_uncertainty.core.citations import format_context_label, get_references
 from rag_uncertainty.config import GEN_MODEL_NAME, QUANTIZATION, APPLY_SELF_EVALUATION, SELF_EVAL_THRESHOLD, DEVICE, OFFLOAD_PER_LAYER
 from transformers import AutoProcessor, AutoModelForMultimodalLM, BitsAndBytesConfig
 from rag_uncertainty.utils.utils import free_model, debug_print, validate_quantization, move_inputs_to_cpu, move_output_to_gpu
@@ -177,45 +177,7 @@ def has_answer_body(text:str) -> bool:
 
     return bool(re.search(r"[^\W\d_]{2,}", body))
 
-def get_references(answer: str, retrieved_chunks: list[dict]) -> str | None:
-    """Creates a references section for the answer based on the retrieved chunks.
-    The citation numbers must correspond to the order in which retrieved_chunks were provided to the generator.
 
-    Args:
-        answer (str): generated answer
-        retrieved_chunks (list[dict]): retrieved chunks
-
-    Returns:
-        str: references section, or None if no references were found
-    """
-    # Find citation identifiers ([1], [2]...)
-    citation_ids = []
-    
-    for group in re.findall(r"\[(\d+(?:\s*,\s*\d+)*)\]", answer):
-        citation_ids += re.findall(r"\d+", group)
-    citation_ids = list(dict.fromkeys(citation_ids))
-    
-    references = []
-    
-    for citation_id in citation_ids:
-        index = int(citation_id) - 1
-        
-        if not 0 <= index < len(retrieved_chunks):
-            continue
-        
-        chunk = retrieved_chunks[index]
-        
-        reference = (
-            f"[{citation_id}] "
-            f"Archivo: {chunk['source']}, "
-            f"Pág. {chunk['page']}" 
-        )
-        
-        references.append(reference)
-    if not references:
-        return None
-    references_section = "\n\nReferencias:\n" + "\n".join(references)
-    return references_section
     
 def generate_answer(query: str, reranked_chunks: list[dict]) -> dict:
     """Generates an answer for a specific question
