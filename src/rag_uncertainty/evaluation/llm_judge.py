@@ -408,10 +408,7 @@ def build_messages(dimension: str,
     return messages
 
 def detect_abstention(record:dict) -> bool:
-    signals = record.get("reliability_signals") or {}
-    if record.get("abstained") is not None:
-        return to_bool(record["abstained"])
-    if signals.get("decision") == "abstain" or signals.get("model_abstained") or signals.get("self_eval_abstained"):
+    if record.get("decision") == "abstain":
         return True
     answer = get_answer(record).strip()
     return not answer or "[ABSTENCION]" in answer
