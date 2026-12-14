@@ -42,7 +42,8 @@ _ABSTENTION_PATTERNS = [
     r"no hay informaci[oó]n disponible en el contexto",
     r"no se encuentra en el contexto",
     r"el contexto no aporta",
-    r"no dispongo de suficiente informaci[oó]n"
+    r"no dispongo de suficiente informaci[oó]n",
+    r"no se especifica"
 ]
 
 _ABSTENTION_HEAD_CHARS = 250
