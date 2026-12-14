@@ -408,7 +408,7 @@ def build_messages(dimension: str,
     return messages
 
 def detect_abstention(record:dict) -> bool:
-    if record.get("decision") == "abstain":
+    if record.get("decision") == "abstain" or record.get("model_abstained"):
         return True
     answer = get_answer(record).strip()
     return not answer or "[ABSTENCION]" in answer
