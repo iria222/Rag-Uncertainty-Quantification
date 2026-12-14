@@ -59,14 +59,14 @@ TARGETS = {
     "answered_correct_or_partial": answered_target({"correct", "partially_correct"}, "correctness", unanswerable_is_bad=True),
     # Is the delivered answer supported by the retrieved context
     "answered_faithful":answered_target({"supported"}, "faithfulness"),
-    "answered_faithful_or_partial": answered_target({"supported", "partically_supported"}, "faithfulness"),
+    "answered_faithful_or_partial": answered_target({"supported", "partially_supported"}, "faithfulness"),
     # Is the retrieved context sufficient
     "context_sufficient": answered_target({"sufficient"}, "context_sufficiency", require_answer=False),
     "context_sufficient_or_partial": answered_target({"sufficient", "partially_sufficient"}, "context_sufficiency", require_answer=False),
     # Partial class drop (ceiling of each signal, without the ambigous class)
     "answered_correct_no_partial":answered_target({"correct"}, "correctness", unanswerable_is_bad=True, drop_values=frozenset({"partially_correct"})),
     "answered_faithful_no_partial":answered_target({"supported"}, "faithfulness", drop_values=frozenset({"partially_supported"})),
-    "context_sufficient_no_partial": answered_target({"sufficient"}, "context_sufficient", require_answer=False, drop_values=frozenset({"partially_sufficient"})),
+    "context_sufficient_no_partial": answered_target({"sufficient"}, "context_sufficiency", require_answer=False, drop_values=frozenset({"partially_sufficient"})),
 }
 
 # dimension: (strict target, permissive target)
