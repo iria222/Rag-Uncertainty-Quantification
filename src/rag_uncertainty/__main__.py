@@ -190,6 +190,7 @@ def run_generation_phase(args, results_export, queries_pending, retrieval_cache)
         
         reliability_signals = build_reliability_signals(generated_results, retrieval_assessment)
         
+        model_abstained = generated_results["model_abstained"]
         results_export.append({
             "id": query_id,
             "category": query.get("category"),
@@ -200,6 +201,8 @@ def run_generation_phase(args, results_export, queries_pending, retrieval_cache)
             "empty_answer": generated_results["empty_answer"],
             "raw_response": generated_results["raw_answer"],
             "generated_response": generated_results["answer"],
+            "decision": "abstain" if model_abstained else "answer" ,      # 'answer', 'abstain', or 'escalate'
+            "model_abstained": model_abstained,
             "truncated": generated_results["truncated"],
             "references": generated_results["references"],
             "model_load_time_sec": round(generated_results["load_time"], 2),
@@ -310,9 +313,7 @@ def build_reliability_signals(generated_results: dict, retrieval_assessment: dic
             "uncertainty_metrics": generated_results["uncertainty_metrics"],
             "p_true_score": round(p, 4) if p is not None else None,
             "mass_ab": round(generated_results["mass_ab"], 4) if generated_results["mass_ab"] is not None else None,
-            "model_abstained": generated_results["model_abstained"],
             #"self_eval_abstained": generated_results["self_eval_abstained"],
-            "decision": "abstain" if "[ABSTENCION]" in generated_results["answer"] else "answer" ,      # 'answer', 'abstain', or 'escalate'
         }
     return reliability_signals
 
