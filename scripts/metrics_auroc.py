@@ -3,7 +3,7 @@
 Use --include / --exclude to filter which metrics are used. Use --lower_is_better to flip the sign of metrics where higher = less reliable.
 
 Usage:
-    python scripts/metrics_auroc.py <result_json> --targets <target_name> --include <glob_pattern> --exclude <glob_pattern> --lower_is_better <glob_pattern> --out <output_json>
+    python scripts/metrics_auroc.py <input_json> --targets <target_name> --include <glob_pattern> --exclude <glob_pattern> --lower_is_better <glob_pattern> --out <output_json>
 """
 import argparse
 import fnmatch

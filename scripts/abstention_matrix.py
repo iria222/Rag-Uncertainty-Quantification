@@ -68,8 +68,8 @@ def main():
 
     print(f"Correct abstentions (recall no resp.) : {div(m['TP'], n_nor):.3f}")
     print(f"Abstention precision            : {div(m['TP'], m['TP']+m['FP']):.3f}")
-    print(f"Unnecesary abstention (over answerable)  : {div(m['FP'], n_resp):.3f}")
-    print(f"Not supported answer (over not answerable): {div(m['FN'], n_nor):.3f}")
+    print(f"Unnecesary abstention rate (over answerable)  : {div(m['FP'], n_resp):.3f}")
+    print(f"Missed abstention rate (over not answerable): {div(m['FN'], n_nor):.3f}")
     print(f"Accuracy                              : {div(m['TP']+m['TN'], n):.3f}\n")
     
     if a.csv:
