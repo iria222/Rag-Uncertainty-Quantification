@@ -699,7 +699,19 @@ class LLMJudge:
         if not content:
             raise ValueError(f"'{dimension}' judge returned an empty response")
         
-        parsed = parse_dimension_response(dimension, content)
+        try:
+            parsed = parse_dimension_response(dimension, content)
+        except ValueError:
+            retry = messages + [
+                {"role": "assistant", "content":content},
+                {"role": "user", "content": "El JSON no es válido. Devuélvelo corregido: cada elemento debe tener un 'element', 'found' y 'fragments' dentro de sus llaves."},
+            ]
+            content, n_input_tokens, truncated, extra_time = self._generate(retry)
+            gen_time += extra_time
+            if truncated:
+                raise ValueError(f"'{dimension}' retry output was truncated")
+            parsed = parse_dimension_response(dimension, content)
+            parsed["retried"] = True
         self.judge_cache[key] = {"parsed": parsed, "n_input_tokens": n_input_tokens}
         return parsed, n_input_tokens, gen_time
     
