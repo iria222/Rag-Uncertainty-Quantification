@@ -89,13 +89,13 @@ def main():
                 print(f"Error setting up output directory: {e}")
                 return 1
                 
-        return batch_pipeline(args, chunks, vector_index)
+        return batch_pipeline(args, chunks, vector_index, cache_key)
     
     else:
         # Interactive mode: prompt the user for a single query
         interactive_pipeline(chunks, vector_index)
 
-def batch_pipeline(args, chunks, vector_index):
+def batch_pipeline(args, chunks, vector_index, cache_key):
     """ Run the RAG pipeline in batch mode, processing queries from an input JSON file and saving results to an output JSON file.
     
     Args:
@@ -121,7 +121,7 @@ def batch_pipeline(args, chunks, vector_index):
     if not user_output_filename:
         user_output_filename = "results.json"
         
-    output_path = os.path.join(OUTPUT_DIR, input_stem, user_output_filename)
+    output_path = os.path.join(OUTPUT_DIR, input_stem, cache_key[-12:], user_output_filename)
     output_dir = os.path.dirname(os.path.abspath(output_path))
     if output_dir:
         os.makedirs(output_dir, exist_ok=True)
