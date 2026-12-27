@@ -16,7 +16,7 @@ from joblib import Parallel, delayed
 from rag_uncertainty.utils.utils import debug_print
 
 
-EXTRACTION_VERSION = "v2"
+EXTRACTION_VERSION = "v3"
 
 SYMBOLS = {"/H9262": "µ", "/H9251": "α", "/H9252": "β", "/H22845": " ", "ﬁ": "fi",
            "ﬂ": "fl", "˜n": "ñ", "Ų": "χ", "\x95": "•", "\x83": "•", "\xad": ""}
@@ -148,12 +148,13 @@ def extract_pdf_document(pdf_path: Path) -> dict:
         pdf_reader = PdfReader(pdf_path)
         pages = []
         for page_number, page in enumerate(pdf_reader.pages, start=1):
+            add_unicode_maps(page)
             page_text = extract_page_text(page)
             if page_text and page_text.strip():
                 pages.append({"page": page_number, "text": page_text.strip()})
         garbled = sum(len(re.findall(r"[\x03\x0f-\x1c]", p["text"])) for p in pages)
         if garbled > 100:
-            debug_print(f"WARINING: {pdf_path.name} still has {garbled} unreadable characters")
+            debug_print(f"WARNING: {pdf_path.name} still has {garbled} unreadable characters")
         
         pages = remove_header_footers(pages)
         for page_data in pages:
