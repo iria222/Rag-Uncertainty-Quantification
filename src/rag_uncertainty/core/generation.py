@@ -32,6 +32,9 @@ _global_processor = None
 
 _ABSTENTION_MESSAGE = "[ABSTENCION] No dispongo de suficiente información en el corpus para responder.\n"
 
+NEG = re.compile(r"no dispongo de suficiente informaci[oó]n|no (se )?(especifica|menciona|proporciona|encuentra)|"
+                 r"el contexto( proporcionado)? no (contiene|aporta)|no hay informaci[oó]n disponible", re.I)
+
 # Abstention patterns are only searched at the start of the answer to avoid turn correct answers into abstentions
 _ABSTENTION_PATTERNS = [
     r"el contexto proporcionado no contiene",
@@ -143,19 +146,12 @@ def free_generation_model():
         _global_processor = None
         
 def is_abstention(text:str) -> bool:
-    """True if the answer is (explicitly or implicitly) an abstention
-
-    Args:
-        text (str): generated answer
-
-    Returns:
-        bool: whether the answer is an abstention or not
-    """
-    
-    if "[ABSTENCION]" in text:
-        return True
-    head = text[:_ABSTENTION_HEAD_CHARS].lower()
-    return any(re.search(p,head) for p in _ABSTENTION_PATTERNS)
+    """True if the answer is (explicitly or implicitly) an abstention"""
+    body = re.sub(r"\[(ABSTENCION|\d+(\s*,\s*\d+)*)\]", " ", text)
+    sentences = [s for s in re.split(r"(?<=\.)\s+", body) if re.search(r"[^\W\d_]{2,}", s)]
+    if not sentences:
+        return "[ABSTENCION]" in text
+    return all(NEG.search(s) for s in sentences)
 
 def has_answer_body(text:str) -> bool:
     # Remove references section
@@ -247,7 +243,7 @@ def generate_answer(query: str, reranked_chunks: list[dict]) -> dict:
     with torch.no_grad():
         outputs = model.generate(
             **inputs,
-            max_new_tokens = 256,
+            max_new_tokens = 512,
             do_sample = False,
             return_dict_in_generate = True,
             output_logits = True
@@ -265,7 +261,7 @@ def generate_answer(query: str, reranked_chunks: list[dict]) -> dict:
     eos_ids = model.generation_config.eos_token_id
     if not isinstance(eos_ids, (list, tuple)):  
         eos_ids = [eos_ids]
-    truncated = (len(generated_tokens) >= 256) and (generated_tokens[-1].item() not in eos_ids)
+    truncated = (len(generated_tokens) >= 512) and (generated_tokens[-1].item() not in eos_ids)
     result["truncated"] = truncated
     
     # Original model output (without references section)
@@ -293,13 +289,15 @@ def generate_answer(query: str, reranked_chunks: list[dict]) -> dict:
         result["answer"] = _ABSTENTION_MESSAGE
         return result
     
-    result["answer"] = raw_answer
-    result["references"] = get_references(raw_answer, reranked_chunks)
+    # Remove abstention label in no abstained answers
+    answer = re.sub(r"\[ABSTENCION\](\s*No dispongo[^.]*\.)?", "", raw_answer).strip()
+    result["answer"] = answer
+    result["references"] = get_references(answer, reranked_chunks)
         
     # Self evaluation by prompting
     if APPLY_SELF_EVALUATION:
         eval_start = time.perf_counter()
-        ev = compute_p_true(query, context, raw_answer, model, processor, build_context_for_prompt)
+        ev = compute_p_true(query, context, answer, model, processor, build_context_for_prompt)
         result["eval_time"] = time.perf_counter() - eval_start
         result["p_true"] = ev["p_true"]
         result["mass_ab"] = ev["mass_ab"]
