@@ -62,7 +62,7 @@ WORKERS = min(MAX_WORKERS, os.cpu_count() or 1)
 
 JUDGE_MODEL_NAME = "Qwen/Qwen3-8B"
 JUDGE_QUANTIZATION = "4bit"
-JUDGE_MAX_TOKENS = 512
+JUDGE_MAX_TOKENS = 1024
 
 #################################
 # DIRECTORY CONFIGURATION
