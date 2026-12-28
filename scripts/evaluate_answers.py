@@ -20,6 +20,7 @@ def main():
     parser.add_argument("--input", type=Path, required=True)
     parser.add_argument("--examples", type=Path, required=True, help="Few-shot examples path") 
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--cache-path", type=Path, default=None, help="Judge cache file")
     
     parser.add_argument("--save-every", type=int, default=5, help="Save the checkpoint every N records")
     parser.add_argument("--max-chunks", type=int, default=None, help="Max retrieved chunks per case")
@@ -33,10 +34,15 @@ def main():
     records = load_json(args.input)
     examples = load_fewshot_examples(args.examples)
     
+    if args.cache_path:
+        args.cache_path.parent.mkdir(parents = True, exist_ok = True)
+        
     judge = LLMJudge(
         max_chunks = args.max_chunks,
-        max_chunks_chars = args.max_chunks_chars,
+        max_chunks_chars = args. max_chunks_chars,
         max_input_tokens = args.max_input_tokens,
+        cache_path=args.cache_path,
+        context_label_from_elements=False
     )
     
     try:
