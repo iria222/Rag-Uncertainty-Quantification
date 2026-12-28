@@ -15,6 +15,7 @@ from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
 from rag_uncertainty.config import JUDGE_MAX_TOKENS, JUDGE_MODEL_NAME, JUDGE_QUANTIZATION, DEVICE, OFFLOAD_PER_LAYER
 from rag_uncertainty.utils.utils import debug_print, free_model, validate_quantization, move_output_to_gpu, move_inputs_to_cpu, move_inputs_to_gpu
 from rag_uncertainty.utils.checkpoint import load_checkpoint, save_checkpoint, get_processed_ids
+from rag_uncertainty.evaluation.quote_verification import verify_quotes
 
 CORRECTNESS_LABELS = {
     "correct",
@@ -49,34 +50,29 @@ contexto recuperado y no debes juzgar si la respuesta está respaldada por él.
 
 Etiquetas posibles (elige exactamente una):
 
-- "correct": La respuesta aborda correctamente los aspectos esenciales
-  de la pregunta y no contiene errores relevantes. No necesita reproducir
-  todos los detalles de la respuesta de referencia.
+- "correct": Responde a todo lo que pide la PREGUNTA y no contiene errores.
 
-- "partially_correct": La respuesta aborda correctamente al menos parte
-  de la pregunta, pero omite aspectos importantes o contiene imprecisiones
-  o errores que no invalidan toda la respuesta.
+- "partially_correct": No contiene ningún error, pero responde solo a una
+  parte de lo que pide la pregunta.
 
-- "incorrect": La respuesta no aborda la cuestión central, responde a
-  una pregunta diferente, contradice la referencia en un aspecto
-  fundamental o contiene errores clínicamente relevantes que invalidan
-  la respuesta.
+- "incorrect": Contiene algún error clínico o contradice la referencia, o no
+  responde a ninguna parte de la pregunta.
 
 Reglas:
-- Distingue las omisiones esenciales de las secundarias. No penalices
-  la ausencia de detalles que no sean necesarios para responder.
-- Si la respuesta no aborda la cuestión central, es "incorrect", aunque
-  contenga información médicamente correcta o relacionada.
+- La pregunta determina qué hay que responder. No penalices la ausencia de
+  datos de la referencia que la pregunta no pide.
 - No exijas que la respuesta reproduzca literalmente la referencia.
+- Información adicional que no esté en la referencia no es un error, salvo
+  que la contradiga.
 - Si la pregunta es "no contestable" y el sistema proporciona una respuesta
   clínica, clasifícala como "incorrect".
 - Que una pregunta sea contestable no garantiza que la respuesta sea correcta.
 
 ## PROCEDIMIENTO
 
-1. Identifica qué pregunta se plantea y qué información es esencial para responderla.
-2. Compara la respuesta generada con la respuesta de referencia.
-3. Asigna la etiqueta.
+1. Divide la pregunta en las partes concretas que pide.
+2. Comprueba si la respuesta contiene algún error. Si lo contiene, es "incorrect".
+3. Si no hay errores, comprueba cuántas partes responde y asigna la etiqueta.
 
 ## FORMATO DE SALIDA
 
@@ -186,6 +182,7 @@ Reglas:
   que pide la pregunta. Datos sobre una entidad parecida no cuentan.
 - Cada elemento con "found": true debe incluir en "quote" una frase copiada LITERALMENTE de
   un fragmento (máximo 30 palabras) que lo demuestre. Si no puedes copiarla, "found": false.
+- "quote" debe copiarse del CONTEXTO RECUPERADO, nunca de la RESPUESTA DE REFERENCIA.
 
 ## PROCEDIMIENTO
 
@@ -458,22 +455,6 @@ def label_from_elements(elements: list[dict]) -> str:
         return "sufficient"
     return "partially_sufficient" if found > 0 else "insufficient"
 
-def verify_quotes(elements: list[dict], chunks:list) -> list[dict]:
-    """Set found = False when the quote does not appear in any chunk"""
-    def norm(text):
-        text = unicodedata.normalize("NFKC", str(text)).casefold()
-        return "".join(c for c in text if c.isalnum())
-    texts = [norm(c.get("text", "") if isinstance(c, dict) else c) for c in chunks]
-    checked = copy.deepcopy(elements) 
-    for element in checked:
-        if not element["found"]:
-            continue
-        parts = [norm(p) for p in re.split(r"\.\.\.|\u2026", element.get("quote") or "")]
-        parts = [p for p in parts if p]
-        ok = sum(map(len, parts)) >= 20 and any(all(p in t for p in parts) for t in texts)
-        element["quote_verified"] = ok
-        element["found"] = ok
-    return checked
 def loads_with_repair(text:str) -> tuple[dict, bool]:
     """ Attempt to load JSON from text, repairing common formatting issues if necessary.
     
@@ -483,6 +464,7 @@ def loads_with_repair(text:str) -> tuple[dict, bool]:
     Returns:
         tuple[dict, bool]: The parsed JSON dictionary and a boolean indicating if repair was needed
     """
+    text = re.sub(r'\\(?!["\\/bfnrtu])', r'\\\\', text)
     try:
         return json.loads(text, strict = False), False
     except json.JSONDecodeError as first_error:
@@ -766,8 +748,9 @@ class LLMJudge:
         context = {**context, "label_from_elements":label_from_elements(elements)}
         
         context_label = context["label"]
+        details["context_sufficiency"]["model_label"] = context_label
+        details["context_sufficiency"]["needs_review"] = context_label != context["label_from_elements"]
         if self.context_label_from_elements:
-            details["context_sufficiency"]["model_label"] = context_label
             context_label = context["label_from_elements"]
             
         labels = {
