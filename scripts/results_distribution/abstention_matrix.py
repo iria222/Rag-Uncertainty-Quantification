@@ -1,9 +1,9 @@
 """ Confusion matrix over abstention decisions. 
 
 Usage:
-    python scripts/abstention_matrix.py results.json
-    python scripts/abstention_matrix.py results.json --csv matrix.csv
-    python scripts/abstention_matrix.py results.json --include-escalation-as-abstantion
+    python scripts/results_distribution/abstention_matrix.py results.json
+    python scripts/results_distribution/abstention_matrix.py results.json --csv matrix.csv
+    python scripts/results_distribution/abstention_matrix.py results.json --include-escalation-as-abstantion
     """
 import argparse
 import csv

@@ -1,8 +1,8 @@
 """Correctness matrix over answerable questions
 
 Usage:
-    python scripts/correctness_matrix.py results.json
-    python scripts/correctness_matrix.py results.json --csv matrix.csv
+    python scripts/results_distribution/correctness_matrix.py results.json
+    python scripts/results_distribution/correctness_matrix.py results.json --csv matrix.csv
 """
 
 import argparse
