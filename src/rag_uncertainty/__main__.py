@@ -7,9 +7,10 @@ import os
 from rag_uncertainty.core.corpus import prepare_corpus
 from rag_uncertainty.evaluation.retrieval_metrics import compute_retrieval_metrics
 from rag_uncertainty.core.retrieval import get_faiss_index, free_retrieval_models, retrieve_and_rerank
-from rag_uncertainty.core.generation import generate_answer, free_generation_model
+from rag_uncertainty.core.generation import free_generation_model
 from rag_uncertainty.utils.utils import debug_print
 from rag_uncertainty.utils.checkpoint import load_checkpoint, get_processed_ids, save_checkpoint
+from rag_uncertainty.core.thresholds import generate_with_thresholds
 from rag_uncertainty.config import CHECKPOINT_SAVE_FREQUENCY, OUTPUT_DIR, TOP_K_RERANKED, TOP_K_RETRIEVED, SHOW_METRICS
 
 def parse_arguments():
@@ -46,16 +47,16 @@ def run_rag_pipeline(query: str,
     
     free_retrieval_models()
     
-    retrieval_assessment = assess_retrieval(score_lists)
-    #TODO: if retrieval_assessment["decision"]["abstain"]: skip generation here
+    retrieval_assessment = assess_retrieval(score_lists)    
     
-    generated_results = generate_answer(query, reranked_chunks)
-    reliability_signals = build_reliability_signals(generated_results, retrieval_assessment)
+    generated_results, reliability_signals, abstention_reason = generate_with_thresholds(query, reranked_chunks, retrieval_assessment, build_reliability_signals)
+    
         
     return {"reranked_chunks": reranked_chunks, 
             "answer": generated_results["answer"], 
             "references": generated_results["references"],
             "reliability_signals": reliability_signals,
+            "abstention_reason": abstention_reason,
             }
     
 
@@ -186,9 +187,11 @@ def run_generation_phase(args, results_export, queries_pending, retrieval_cache)
         question = query.get("question")
         
         debug_print(f"[{idx}/{total_prepared}] Generating answer for query with ID: {query_id}")
-        generated_results = generate_answer(question, reranked_chunks)
+        generated_results, reliability_signals, abstention_reason = generate_with_thresholds(question, 
+                                                                                             reranked_chunks, 
+                                                                                             retrieval_assessment, 
+                                                                                             build_reliability_signals)
         
-        reliability_signals = build_reliability_signals(generated_results, retrieval_assessment)
         
         model_abstained = generated_results["model_abstained"]
         results_export.append({
@@ -201,7 +204,9 @@ def run_generation_phase(args, results_export, queries_pending, retrieval_cache)
             "empty_answer": generated_results["empty_answer"],
             "raw_response": generated_results["raw_answer"],
             "generated_response": generated_results["answer"],
-            "decision": "abstain" if model_abstained else "answer" ,      # 'answer', 'abstain', or 'escalate'
+            "decision": "abstain" if abstention_reason else ("escalate" if generated_results.get("escalated") else "answer"),      
+            "abstention_reason": abstention_reason,
+            "escalation_outcome": generated_results["escalation_outcome"],
             "model_abstained": model_abstained,
             "truncated": generated_results["truncated"],
             "references": generated_results["references"],
@@ -296,14 +301,12 @@ def assess_retrieval(score_lists: dict | None) -> dict:
         score_lists (dict | None): The score lists obtained from retrieval and reranking.
     
     Returns:
-        dict: A dictionary containing the computed retrieval metrics and any decisions based on them.
+        dict: A dictionary containing the computed retrieval metrics
     """
     
     metrics = compute_retrieval_metrics(score_lists) if score_lists else None
     return{
-        "metrics": metrics,
-        #TODO: Decide to abstain or continue with generation based on retrieval metrics
-        
+        "metrics": metrics,        
     }
 
 def build_reliability_signals(generated_results: dict, retrieval_assessment: dict) -> dict:
@@ -355,6 +358,8 @@ def interactive_pipeline(chunks, vector_index):
         print(f"\n{'='*60}")
         print("RESULTADO DE LA CONSULTA:")
         print(f"Respuesta generada: {generated_response}")
+        if result["abstention_reason"]:
+            print(f"Abstention reason: {result['abstention_reason']}")
         if references:
             print(references)
         print("\nFragmentos más relevantes recuperados:")

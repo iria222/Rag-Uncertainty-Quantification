@@ -77,3 +77,14 @@ CACHE_DIR = DATA_ROOT / 'cache'
 MANIFEST_DIR = CACHE_DIR / 'manifests.json'
 CHUNK_DIR = CACHE_DIR / 'chunks.json'
 INDEX_DIR = CACHE_DIR / 'index.faiss'
+
+#################################
+# CALIBRATION CONFIGURATION
+#################################
+ABSTENTION_MESSAGE = "[ABSTENCION] No dispongo de suficiente información en el corpus para responder.\n"
+
+T_R = 0.9153964171806971
+T_G = 1.0
+
+T_R_METRIC = "retrieval_metrics.rerank.max_score"
+T_G_METRIC = "p_true_score"
