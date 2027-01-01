@@ -1,5 +1,5 @@
 from rag_uncertainty.core.citations import format_context_label, get_references
-from rag_uncertainty.config import GEN_MODEL_NAME, QUANTIZATION, APPLY_SELF_EVALUATION, SELF_EVAL_THRESHOLD, DEVICE, OFFLOAD_PER_LAYER
+from rag_uncertainty.config import GEN_MODEL_NAME, QUANTIZATION, APPLY_SELF_EVALUATION, SELF_EVAL_THRESHOLD, DEVICE, OFFLOAD_PER_LAYER, ABSTENTION_MESSAGE
 from transformers import AutoProcessor, AutoModelForMultimodalLM, BitsAndBytesConfig
 from rag_uncertainty.utils.utils import free_model, debug_print, validate_quantization, move_inputs_to_cpu, move_output_to_gpu
 from rag_uncertainty.evaluation.self_evaluation import compute_p_true
@@ -30,7 +30,6 @@ PREGUNTA:
 _global_model = None
 _global_processor = None
 
-_ABSTENTION_MESSAGE = "[ABSTENCION] No dispongo de suficiente información en el corpus para responder.\n"
 
 NEG = re.compile(r"no dispongo de suficiente informaci[oó]n|no (se )?(especifica|menciona|proporciona|encuentra)|"
                  r"el contexto( proporcionado)? no (contiene|aporta)|no hay informaci[oó]n disponible", re.I)
@@ -199,7 +198,7 @@ def generate_answer(query: str, reranked_chunks: list[dict]) -> dict:
     """
     
     result = {
-        "answer": _ABSTENTION_MESSAGE,
+        "answer": ABSTENTION_MESSAGE,
         "raw_answer": None,
         "references": None,
         "truncated": False,
@@ -286,7 +285,7 @@ def generate_answer(query: str, reranked_chunks: list[dict]) -> dict:
     result["empty_answer"] = empty_answer
     
     if model_abstained:
-        result["answer"] = _ABSTENTION_MESSAGE
+        result["answer"] = ABSTENTION_MESSAGE
         return result
     
     # Remove abstention label in no abstained answers
@@ -304,7 +303,7 @@ def generate_answer(query: str, reranked_chunks: list[dict]) -> dict:
         debug_print(f"Self-evaluation completed in {result['eval_time']:.2f} seconds.")
         
         if SELF_EVAL_THRESHOLD is not None and ev["p_true"] < SELF_EVAL_THRESHOLD:
-            result["answer"] = _ABSTENTION_MESSAGE
+            result["answer"] = ABSTENTION_MESSAGE
             result["references"] = None
             result["self_eval_abstained"] = True
             
