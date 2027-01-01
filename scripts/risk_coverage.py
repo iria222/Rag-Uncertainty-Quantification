@@ -18,7 +18,7 @@ DEFAULT_RETRIEVAL_SIGNAL = "rerank_max_score"
 DEFAULT_GENERATION_SIGNAL = "p_true_score"
 
 # Goal coverage: "answerable_coverage" | "coverage"
-COVERAGE_COL = "answerable_coverage"
+COVERAGE_COL = "coverage"
 COVERAGE_LABELS = {"answerable_coverage": "Coverage of answerable questions",
                    "coverage": "Global coverage"}
 
